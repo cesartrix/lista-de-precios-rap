@@ -331,11 +331,33 @@
             return new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(v);
         }
 
+        // ¿Hay algún filtro activo (proveedor, marca o búsqueda)?
+        function hayFiltrosActivos() {
+            return document.getElementById('proveedorInput').value.trim() !== '' ||
+                   document.getElementById('marcaInput').value.trim() !== '' ||
+                   document.getElementById('txtBuscar').value.trim() !== '';
+        }
+
+        // Sin filtros: todos los artículos ordenados por Proveedor > Marca > Descripción.
+        // Con filtros: lo que se ve en pantalla.
+        function obtenerDatosExport() {
+            if (hayFiltrosActivos()) return datosFiltrados;
+            const cmp = (x, y) => (x || '').localeCompare(y || '', 'es', { sensitivity: 'base' });
+            return [...datosCompletos].sort((a, b) =>
+                cmp(a['Atributo 1'], b['Atributo 1']) ||
+                cmp(a['Marca'], b['Marca']) ||
+                cmp(a['Descripcion_Articulo'], b['Descripcion_Articulo'])
+            );
+        }
+
         function generarWorkbookExcel() {
             // Obtenemos la marca elegida o mostramos un texto por defecto
             const marca = document.getElementById('marcaInput').value || "Todas las Marcas";
             const hoy = new Date();
             const fechaStr = `${hoy.getDate()}/${hoy.getMonth() + 1}/${hoy.getFullYear()}`;
+
+            const sinFiltros = !hayFiltrosActivos();
+            const datosExport = obtenerDatosExport();
 
             const COLS = 6;
             const aoa = [];
@@ -360,7 +382,12 @@
                 font: { bold: true, italic: true, sz: 11, color: { rgb: 'FF0000' } },
                 alignment: { horizontal: 'center' }
             };
-            const estiloLeyenda = { font: { bold: true, color: { rgb: '1E3A8A' } }, alignment: { horizontal: 'center' } };
+            const estiloProveedor = {
+                font: { bold: true, sz: 12, color: { rgb: 'FFFFFF' } },
+                fill: { fgColor: { rgb: '334155' } },
+                alignment: { horizontal: 'center' }
+            };
+            const estiloLeyenda ={ font: { bold: true, color: { rgb: '1E3A8A' } }, alignment: { horizontal: 'center' } };
 
             const filaFila = (vals, estilos) => ({ vals, estilos });
             const filas = [];
@@ -379,7 +406,18 @@
 
             // --- Filas de productos agrupadas por marca ---
             let marcaActual = null;
-            datosFiltrados.forEach(p => {
+            let proveedorActual = null;
+            datosExport.forEach(p => {
+                // Encabezado de proveedor (solo cuando se exporta sin filtros)
+                if (sinFiltros && p['Atributo 1'] !== proveedorActual) {
+                    if (proveedorActual !== null) {
+                        filas.push(filaFila(['', '', '', '', '', ''], []));
+                    }
+                    proveedorActual = p['Atributo 1'];
+                    marcaActual = null; // reinicia el agrupamiento de marcas para el nuevo proveedor
+                    filas.push(filaFila([`PROVEEDOR: ${proveedorActual}`, '', '', '', '', ''], [estiloProveedor]));
+                }
+
                 if (p['Marca'] !== marcaActual) {
                     if (marcaActual !== null) {
                         // Fila de espacio entre grupos de marca
@@ -453,8 +491,35 @@
             const doc = new jsPDF('p', 'pt', 'a4');
             // Cambiamos a Marcas
             const marca = document.getElementById('marcaInput').value || "Todas las Marcas";
-            const filas = datosFiltrados.map(p => {
-                return [p['Artículo'], p['Cod.Barra'], p['Descripcion_Articulo'], p['Unidades'], formatearMoneda(p['Precio Neto Unidad']), formatearMoneda(p['P.Unitario Final'])];
+            const sinFiltros = !hayFiltrosActivos();
+            const datosExport = obtenerDatosExport();
+
+            const filas = [];
+            let proveedorActual = null;
+            let marcaActual = null;
+            datosExport.forEach(p => {
+                if (sinFiltros) {
+                    // Fila de título de proveedor
+                    if (p['Atributo 1'] !== proveedorActual) {
+                        proveedorActual = p['Atributo 1'];
+                        marcaActual = null;
+                        filas.push([{
+                            content: `PROVEEDOR: ${proveedorActual}`,
+                            colSpan: 6,
+                            styles: { halign: 'center', fontStyle: 'bold', fontSize: 9.5, fillColor: [51, 65, 85], textColor: [255, 255, 255] }
+                        }]);
+                    }
+                    // Fila de título de marca dentro del proveedor
+                    if (p['Marca'] !== marcaActual) {
+                        marcaActual = p['Marca'];
+                        filas.push([{
+                            content: marcaActual,
+                            colSpan: 6,
+                            styles: { halign: 'center', fontStyle: 'bolditalic', fontSize: 8.5, fillColor: [241, 245, 249], textColor: [220, 38, 38] }
+                        }]);
+                    }
+                }
+                filas.push([p['Artículo'], p['Cod.Barra'], p['Descripcion_Articulo'], p['Unidades'], formatearMoneda(p['Precio Neto Unidad']), formatearMoneda(p['P.Unitario Final'])]);
             });
 
             doc.autoTable({
@@ -477,7 +542,7 @@
                 didDrawPage: function(data) {
                     // --- HEADER ---
                     try { doc.addImage(document.getElementById('logoBanner'), 'JPEG', 35, 20, 240, 72); } catch (e) {}
-                    doc.setFontSize(10); doc.setTextColor(71, 85, 105);
+                    doc.setFontSize(10); doc.setFont(undefined, 'normal'); doc.setTextColor(71, 85, 105);
                     doc.text(`Marcas: ${marca}`, 330, 50);
                     const h = new Date(); doc.text(`Fecha: ${h.getDate()}/${h.getMonth()+1}/${h.getFullYear()}`, 330, 65);
                     doc.text(`Página ${data.pageNumber}`, 330, 80);
