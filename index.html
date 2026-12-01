@@ -58,8 +58,11 @@
             </div>
         </div>
 
-        <div class="md:hidden text-right text-xs text-blue-600 font-medium mb-2 animate-pulse">
-            👉 Deslizá la tabla para ver más
+        <div class="flex flex-wrap justify-between items-center gap-2 mb-2">
+            <div id="stockInfo" class="text-xs text-gray-500">Consultando stock...</div>
+            <div class="md:hidden text-xs text-blue-600 font-medium animate-pulse">
+                👉 Deslizá la tabla para ver más
+            </div>
         </div>
 
         <div class="bg-white rounded-xl shadow-xs border border-gray-200 overflow-hidden">
@@ -73,11 +76,12 @@
                             <th class="py-3 px-4 md:px-6 text-center">Unidades x Bulto</th>
                             <th class="py-3 px-4 md:px-6 text-right">P. Neto Unidad</th>
                             <th class="py-3 px-4 md:px-6 text-right">P. Unitario</th>
+                            <th class="py-3 px-4 md:px-6 text-center">Stock</th>
                         </tr>
                     </thead>
                     <tbody id="resultadosBody" class="divide-y divide-gray-200 text-gray-700 text-xs md:text-sm">
                         <tr>
-                            <td colspan="6" id="loadingText" class="py-8 text-center text-gray-500 italic">Conectando con Google Sheets y descargando datos...</td>
+                            <td colspan="7" id="loadingText" class="py-8 text-center text-gray-500 italic">Conectando con Google Sheets y descargando datos...</td>
                         </tr>
                     </tbody>
                 </table>
@@ -85,22 +89,155 @@
         </div>
     </div>
 
+    <!-- Pregunta al exportar/compartir: ¿con o sin stock? -->
+    <div id="modalStock" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/40 p-4">
+        <div class="bg-white rounded-xl shadow-xl w-full max-w-sm p-5">
+            <h2 class="text-lg font-bold text-blue-900">¿Incluir información de stock?</h2>
+            <p class="text-sm text-gray-600 mt-1 mb-4">Elegí cómo querés generar el archivo.</p>
+            <div class="flex flex-col gap-2">
+                <button id="btnConStock" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 rounded-lg active:scale-95">Con info de stock</button>
+                <button id="btnSinStock" class="w-full bg-blue-900 hover:bg-blue-950 text-white font-semibold py-2.5 rounded-lg active:scale-95">Sin info de stock</button>
+                <button id="btnCancelarStock" class="w-full bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold py-2.5 rounded-lg active:scale-95">Cancelar</button>
+            </div>
+            <p id="modalStockAviso" class="hidden text-xs text-rose-600 mt-3">No se pudo cargar el stock: el archivo saldrá sin esa información.</p>
+        </div>
+    </div>
+
     <script>
         const ENLACE_NORMAL_GOOGLE_SHEETS = "https://docs.google.com/spreadsheets/d/1Z04LsDjYnu7Gk6UMIYTlQloIskmd5yvhfw0AhoiBE4o/edit?gid=0#gid=0"; 
         
+        // Pestaña del Sheet donde el Apps Script deja el stock de Chess
+        const NOMBRE_HOJA_STOCK = "Stock";
+
         let datosCompletos = [];
         let datosFiltrados = [];
 
+        // Stock: código de artículo -> { bultos, unidades }
+        let stockMap = {};
+        let stockEstado = 'cargando'; // 'cargando' | 'ok' | 'error'
+
         window.addEventListener('DOMContentLoaded', () => {
             cargarDatosDesdeGoogleSheets();
+            cargarStock();
         });
 
         function obtenerUrlApi(urlOriginal) {
             const match = urlOriginal.match(/\/d\/([a-zA-Z0-9-_]+)/);
             if (match && match[1]) {
-                return `https://docs.google.com/spreadsheets/d/${match[1]}/gviz/tq?tqx=out:csv`;
+                // Se respeta la pestaña (gid) del enlace, para no leer la pestaña "Stock" por error
+                const gid = (urlOriginal.match(/[#&?]gid=(\d+)/) || [])[1] || '0';
+                return `https://docs.google.com/spreadsheets/d/${match[1]}/gviz/tq?tqx=out:csv&gid=${gid}`;
             }
             return urlOriginal;
+        }
+
+        function obtenerUrlStock(urlOriginal) {
+            const match = urlOriginal.match(/\/d\/([a-zA-Z0-9-_]+)/);
+            return `https://docs.google.com/spreadsheets/d/${match[1]}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(NOMBRE_HOJA_STOCK)}&_=${Date.now()}`;
+        }
+
+        // "00123" y "123" se consideran el mismo código
+        function normalizarCodigo(v) {
+            const s = (v === null || v === undefined ? '' : String(v)).trim();
+            return /^\d+$/.test(s) ? String(Number(s)) : s;
+        }
+
+        function cargarStock() {
+            Papa.parse(obtenerUrlStock(ENLACE_NORMAL_GOOGLE_SHEETS), {
+                download: true,
+                header: false,
+                skipEmptyLines: true,
+                complete: function(results) {
+                    const filas = results.data || [];
+                    const cab = (filas[0] || []).map(c => safeString(c));
+                    const iArt = cab.findIndex(c => c.includes('artículo') || c.includes('articulo'));
+                    const iBul = cab.findIndex(c => c.includes('bultos'));
+                    const iUni = cab.findIndex(c => c.includes('unidades'));
+                    const iAct = cab.findIndex(c => c.includes('actualizado'));
+
+                    if (iArt === -1 || iBul === -1 || iUni === -1) {
+                        marcarStockError('No se encontró la pestaña "Stock" con las columnas Artículo / Bultos / Unidades.');
+                        return;
+                    }
+
+                    let actualizado = '';
+                    stockMap = {};
+                    for (let i = 1; i < filas.length; i++) {
+                        const f = filas[i];
+                        if (iAct !== -1 && !actualizado && f[iAct]) actualizado = String(f[iAct]).trim();
+                        const id = normalizarCodigo(f[iArt]);
+                        if (!id) continue;
+                        stockMap[id] = {
+                            bultos: parseFloat(f[iBul]) || 0,
+                            unidades: parseFloat(f[iUni]) || 0
+                        };
+                    }
+
+                    stockEstado = 'ok';
+                    document.getElementById('stockInfo').innerHTML =
+                        `Stock ChessERP${actualizado ? ` · actualizado ${actualizado}` : ''}`;
+                    if (datosCompletos.length > 0) aplicarFiltros();
+                },
+                error: function() {
+                    marcarStockError('No se pudo leer el stock.');
+                }
+            });
+        }
+
+        function marcarStockError(msg) {
+            stockEstado = 'error';
+            document.getElementById('stockInfo').innerHTML = `<span class="text-rose-600">${msg}</span>`;
+            if (datosCompletos.length > 0) aplicarFiltros();
+        }
+
+        // Devuelve { estado: 'con' | 'sin' | 'nd', bultos, unidades }
+        function obtenerStock(prod) {
+            if (stockEstado !== 'ok') return { estado: 'nd', bultos: 0, unidades: 0 };
+            const s = stockMap[normalizarCodigo(prod['Artículo'])];
+            if (!s) return { estado: 'sin', bultos: 0, unidades: 0 };
+            const hay = s.bultos > 0 || s.unidades > 0;
+            return { estado: hay ? 'con' : 'sin', bultos: s.bultos, unidades: s.unidades };
+        }
+
+        function badgeStock(prod) {
+            const s = obtenerStock(prod);
+            if (s.estado === 'nd') {
+                return `<span class="text-gray-400 text-xs">${stockEstado === 'cargando' ? '...' : '—'}</span>`;
+            }
+            if (s.estado === 'con') {
+                return `<span class="inline-block whitespace-nowrap bg-emerald-100 text-emerald-800 border border-emerald-300 font-semibold text-[11px] px-2 py-0.5 rounded-full">● Con stock</span>
+                        <div class="text-[10px] text-gray-500 mt-0.5 whitespace-nowrap">${s.bultos} bultos · ${s.unidades} u.</div>`;
+            }
+            return `<span class="inline-block whitespace-nowrap bg-rose-100 text-rose-700 border border-rose-300 font-semibold text-[11px] px-2 py-0.5 rounded-full">● Sin stock</span>`;
+        }
+
+        // --- Modal "¿con o sin stock?" ---
+        function preguntarIncluirStock() {
+            return new Promise(resolve => {
+                const modal = document.getElementById('modalStock');
+                const btnCon = document.getElementById('btnConStock');
+                const btnSin = document.getElementById('btnSinStock');
+                const btnCancel = document.getElementById('btnCancelarStock');
+                const stockOk = stockEstado === 'ok';
+
+                btnCon.disabled = !stockOk;
+                btnCon.classList.toggle('opacity-40', !stockOk);
+                document.getElementById('modalStockAviso').classList.toggle('hidden', stockOk);
+
+                const cerrar = (valor) => {
+                    modal.classList.add('hidden');
+                    modal.classList.remove('flex');
+                    btnCon.onclick = btnSin.onclick = btnCancel.onclick = modal.onclick = null;
+                    resolve(valor);
+                };
+                btnCon.onclick = () => cerrar(true);
+                btnSin.onclick = () => cerrar(false);
+                btnCancel.onclick = () => cerrar(null);
+                modal.onclick = (e) => { if (e.target === modal) cerrar(null); };
+
+                modal.classList.remove('hidden');
+                modal.classList.add('flex');
+            });
         }
 
         const safeString = (val) => {
@@ -120,7 +257,7 @@
                         const dataMatrix = results.data;
                         
                         if(!dataMatrix || dataMatrix.length === 0) {
-                            document.getElementById('resultadosBody').innerHTML = `<tr><td colspan="6" class="py-8 text-center text-rose-600 font-medium">El documento parece estar vacío.</td></tr>`;
+                            document.getElementById('resultadosBody').innerHTML = `<tr><td colspan="7" class="py-8 text-center text-rose-600 font-medium">El documento parece estar vacío.</td></tr>`;
                             return;
                         }
 
@@ -136,7 +273,7 @@
                         }
 
                         if (headerIndex === -1) {
-                            document.getElementById('resultadosBody').innerHTML = `<tr><td colspan="6" class="py-8 text-center text-rose-600 font-medium">
+                            document.getElementById('resultadosBody').innerHTML = `<tr><td colspan="7" class="py-8 text-center text-rose-600 font-medium">
                                 Error: No se encontró la cabecera "Artículo".<br>
                                 <span class="text-xs text-gray-500 mt-2 block">Verificá que el enlace copiado sea correcto y que tu Excel tenga títulos.</span>
                             </td></tr>`;
@@ -152,7 +289,7 @@
                         const idxMarca = headers.findIndex(h => safeString(h).includes('atributo 2'));
                         
                         if (idxPrecioBase === -1) {
-                            document.getElementById('resultadosBody').innerHTML = `<tr><td colspan="6" class="py-8 text-center text-rose-600 font-medium">
+                            document.getElementById('resultadosBody').innerHTML = `<tr><td colspan="7" class="py-8 text-center text-rose-600 font-medium">
                                 Error: No se encontró la cabecera "Precio Base".<br>
                                 <span class="text-xs text-gray-500 mt-2 block">Asegurate de que exista la columna "Precio Base" en tu Google Sheets.</span>
                             </td></tr>`;
@@ -212,15 +349,15 @@
                             poblarProveedores(datosCompletos);
                             document.getElementById('exportButtonsContainer').classList.remove('opacity-50', 'pointer-events-none');
                         } else {
-                            document.getElementById('resultadosBody').innerHTML = `<tr><td colspan="6" class="py-8 text-center text-rose-600 font-medium">No se detectaron productos en tu planilla.</td></tr>`;
+                            document.getElementById('resultadosBody').innerHTML = `<tr><td colspan="7" class="py-8 text-center text-rose-600 font-medium">No se detectaron productos en tu planilla.</td></tr>`;
                         }
 
                     } catch (errorInterno) {
-                        document.getElementById('resultadosBody').innerHTML = `<tr><td colspan="6" class="py-8 text-center text-rose-600 font-medium">Error procesando los datos: ${errorInterno.message}</td></tr>`;
+                        document.getElementById('resultadosBody').innerHTML = `<tr><td colspan="7" class="py-8 text-center text-rose-600 font-medium">Error procesando los datos: ${errorInterno.message}</td></tr>`;
                     }
                 },
                 error: function(err) {
-                    document.getElementById('resultadosBody').innerHTML = `<tr><td colspan="6" class="py-8 text-center text-rose-600 font-medium">Error de conexión con Google Sheets. Verificá que el enlace copiado sea correcto.</td></tr>`;
+                    document.getElementById('resultadosBody').innerHTML = `<tr><td colspan="7" class="py-8 text-center text-rose-600 font-medium">Error de conexión con Google Sheets. Verificá que el enlace copiado sea correcto.</td></tr>`;
                 }
             });
         }
@@ -295,7 +432,7 @@
             const tbody = document.getElementById('resultadosBody');
             tbody.innerHTML = '';
             if (productos.length === 0) {
-                tbody.innerHTML = `<tr><td colspan="6" class="py-8 text-center text-gray-500 italic">No se encontraron artículos.</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="7" class="py-8 text-center text-gray-500 italic">No se encontraron artículos.</td></tr>`;
                 return;
             }
 
@@ -307,7 +444,7 @@
                     bMarcaActual = prod['Marca'];
                     const filaMarca = document.createElement('tr');
                     filaMarca.className = "bg-slate-100 font-bold border-t border-b border-blue-200 text-blue-900 select-none";
-                    filaMarca.innerHTML = `<td colspan="6" class="py-2.5 px-4 md:px-6 tracking-wide text-[10px] md:text-xs uppercase">MARCA: ${bMarcaActual}</td>`;
+                    filaMarca.innerHTML = `<td colspan="7" class="py-2.5 px-4 md:px-6 tracking-wide text-[10px] md:text-xs uppercase">MARCA: ${bMarcaActual}</td>`;
                     tbody.appendChild(filaMarca);
                 }
 
@@ -320,6 +457,7 @@
                     <td class="text-center py-3 px-4 md:px-6 font-semibold text-gray-700">${prod['Unidades']}</td>
                     <td class="py-3 px-4 md:px-6 text-right font-semibold text-gray-900 whitespace-nowrap">${formatearMoneda(prod['Precio Neto Unidad'])}</td>
                     <td class="py-3 px-4 md:px-6 text-right text-blue-700 font-semibold whitespace-nowrap">${formatearMoneda(prod['P.Unitario Final'])}</td>
+                    <td class="py-3 px-4 md:px-6 text-center">${badgeStock(prod)}</td>
                 `;
                 tbody.appendChild(tr);
             });
@@ -350,7 +488,7 @@
             );
         }
 
-        function generarWorkbookExcel() {
+        function generarWorkbookExcel(incluirStock) {
             // Obtenemos la marca elegida o mostramos un texto por defecto
             const marca = document.getElementById('marcaInput').value || "Todas las Marcas";
             const hoy = new Date();
@@ -359,9 +497,13 @@
             const sinFiltros = !hayFiltrosActivos();
             const datosExport = obtenerDatosExport();
 
-            const COLS = 6;
+            const COLS = incluirStock ? 9 : 6;
             const aoa = [];
             const merges = [];
+
+            // Fila con un texto en la primera celda y el resto vacío (se combina a todo el ancho)
+            const filaTexto = (texto) => [texto, ...Array(COLS - 1).fill('')];
+            const filaVacia = () => Array(COLS).fill('');
 
             const bordeFino = {
                 top: { style: 'thin', color: { rgb: 'CBD5E1' } },
@@ -387,69 +529,72 @@
                 fill: { fgColor: { rgb: '334155' } },
                 alignment: { horizontal: 'center' }
             };
-            const estiloLeyenda ={ font: { bold: true, color: { rgb: '1E3A8A' } }, alignment: { horizontal: 'center' } };
+            const estiloLeyenda = { font: { bold: true, color: { rgb: '1E3A8A' } }, alignment: { horizontal: 'center' } };
+
+            const estiloCodigo = { font: { sz: 9 }, alignment: { horizontal: 'center' }, border: bordeFino };
+            const estiloProducto = { font: { sz: 9, italic: true }, alignment: { horizontal: 'left', wrapText: true }, border: bordeFino };
+            const estiloUnidades = { font: { sz: 9, bold: true }, alignment: { horizontal: 'center' }, border: bordeFino };
+            const estiloNeto = { font: { sz: 9, color: { rgb: '1E3A8A' } }, alignment: { horizontal: 'right' }, border: bordeFino, numFmt: '"$ "#,##0.000' };
+            const estiloFinal = { font: { sz: 10, bold: true, color: { rgb: 'DC2626' } }, alignment: { horizontal: 'right' }, border: bordeFino, numFmt: '"$ "#,##0.00' };
+            const estiloConStock = { font: { sz: 9, bold: true, color: { rgb: '065F46' } }, fill: { fgColor: { rgb: 'D1FAE5' } }, alignment: { horizontal: 'center' }, border: bordeFino };
+            const estiloSinStock = { font: { sz: 9, bold: true, color: { rgb: 'B91C1C' } }, fill: { fgColor: { rgb: 'FEE2E2' } }, alignment: { horizontal: 'center' }, border: bordeFino };
+            const estiloCantStock = { font: { sz: 9 }, alignment: { horizontal: 'center' }, border: bordeFino };
 
             const filaFila = (vals, estilos) => ({ vals, estilos });
             const filas = [];
 
             // --- Título y datos generales ---
-            filas.push(filaFila(['REPORTE DE PRECIOS', '', '', '', '', ''], [estiloTitulo]));
-            filas.push(filaFila([`Marcas: ${marca}`, '', '', '', '', ''], [estiloSubtitulo]));
-            filas.push(filaFila([`Fecha: ${fechaStr}`, '', '', '', '', ''], [estiloSubtitulo]));
-            filas.push(filaFila(['', '', '', '', '', ''], []));
+            filas.push(filaFila(filaTexto('REPORTE DE PRECIOS'), [estiloTitulo]));
+            filas.push(filaFila(filaTexto(`Marcas: ${marca}`), [estiloSubtitulo]));
+            filas.push(filaFila(filaTexto(`Fecha: ${fechaStr}`), [estiloSubtitulo]));
+            filas.push(filaFila(filaVacia(), []));
 
             // --- Encabezado de la tabla ---
-            filas.push(filaFila(
-                ['Codigo Sistema', 'Codigo de Barras', 'PRODUCTO', 'Unid x caja', 'NETO', 'FINAL'],
-                [estiloHeader, estiloHeader, estiloHeader, estiloHeader, estiloHeader, estiloHeader]
-            ));
+            const encabezado = ['Codigo Sistema', 'Codigo de Barras', 'PRODUCTO', 'Unid x caja', 'NETO', 'FINAL'];
+            if (incluirStock) encabezado.push('STOCK', 'Bultos', 'Unidades');
+            filas.push(filaFila(encabezado, encabezado.map(() => estiloHeader)));
 
-            // --- Filas de productos agrupadas por marca ---
+            // --- Filas de productos agrupadas por (proveedor y) marca ---
             let marcaActual = null;
             let proveedorActual = null;
             datosExport.forEach(p => {
                 // Encabezado de proveedor (solo cuando se exporta sin filtros)
                 if (sinFiltros && p['Atributo 1'] !== proveedorActual) {
-                    if (proveedorActual !== null) {
-                        filas.push(filaFila(['', '', '', '', '', ''], []));
-                    }
+                    if (proveedorActual !== null) filas.push(filaFila(filaVacia(), []));
                     proveedorActual = p['Atributo 1'];
                     marcaActual = null; // reinicia el agrupamiento de marcas para el nuevo proveedor
-                    filas.push(filaFila([`PROVEEDOR: ${proveedorActual}`, '', '', '', '', ''], [estiloProveedor]));
+                    filas.push(filaFila(filaTexto(`PROVEEDOR: ${proveedorActual}`), [estiloProveedor]));
                 }
 
                 if (p['Marca'] !== marcaActual) {
-                    if (marcaActual !== null) {
-                        // Fila de espacio entre grupos de marca
-                        filas.push(filaFila(['', '', '', '', '', ''], []));
-                    }
+                    if (marcaActual !== null) filas.push(filaFila(filaVacia(), []));
                     marcaActual = p['Marca'];
-                    filas.push(filaFila([marcaActual, '', '', '', '', ''], [estiloMarca]));
+                    filas.push(filaFila(filaTexto(marcaActual), [estiloMarca]));
                 }
 
-                const estiloCodigo = { font: { sz: 9 }, alignment: { horizontal: 'center' }, border: bordeFino };
-                const estiloProducto = { font: { sz: 9, italic: true }, alignment: { horizontal: 'left', wrapText: true }, border: bordeFino };
-                const estiloUnidades = { font: { sz: 9, bold: true }, alignment: { horizontal: 'center' }, border: bordeFino };
-                const estiloNeto = { font: { sz: 9, color: { rgb: '1E3A8A' } }, alignment: { horizontal: 'right' }, border: bordeFino, numFmt: '"$ "#,##0.000' };
-                const estiloFinal = { font: { sz: 10, bold: true, color: { rgb: 'DC2626' } }, alignment: { horizontal: 'right' }, border: bordeFino, numFmt: '"$ "#,##0.00' };
+                const vals = [
+                    p['Artículo'],
+                    p['Cod.Barra'] || '',
+                    p['Descripcion_Articulo'],
+                    p['Unidades'],
+                    Number((p['Precio Neto Unidad'] || 0).toFixed(3)),
+                    Number((p['P.Unitario Final'] || 0).toFixed(2))
+                ];
+                const estilos = [estiloCodigo, estiloCodigo, estiloProducto, estiloUnidades, estiloNeto, estiloFinal];
 
-                filas.push(filaFila(
-                    [
-                        p['Artículo'],
-                        p['Cod.Barra'] || '',
-                        p['Descripcion_Articulo'],
-                        p['Unidades'],
-                        Number((p['Precio Neto Unidad'] || 0).toFixed(3)),
-                        Number((p['P.Unitario Final'] || 0).toFixed(2))
-                    ],
-                    [estiloCodigo, estiloCodigo, estiloProducto, estiloUnidades, estiloNeto, estiloFinal]
-                ));
+                if (incluirStock) {
+                    const s = obtenerStock(p);
+                    vals.push(s.estado === 'con' ? 'CON STOCK' : 'SIN STOCK', s.bultos, s.unidades);
+                    estilos.push(s.estado === 'con' ? estiloConStock : estiloSinStock, estiloCantStock, estiloCantStock);
+                }
+
+                filas.push(filaFila(vals, estilos));
             });
 
             // --- Leyendas finales ---
-            filas.push(filaFila(['', '', '', '', '', ''], []));
-            filas.push(filaFila(['Consulta con tu vendedor por acciones comerciales.', '', '', '', '', ''], [estiloLeyenda]));
-            filas.push(filaFila(['Los precios están sujetos a cambios sin previo aviso.', '', '', '', '', ''], [estiloLeyenda]));
+            filas.push(filaFila(filaVacia(), []));
+            filas.push(filaFila(filaTexto('Consulta con tu vendedor por acciones comerciales.'), [estiloLeyenda]));
+            filas.push(filaFila(filaTexto('Los precios están sujetos a cambios sin previo aviso.'), [estiloLeyenda]));
 
             // --- Construcción de la hoja ---
             filas.forEach(f => aoa.push(f.vals));
@@ -460,8 +605,9 @@
             ws['!cols'] = [
                 { wch: 14 }, { wch: 16 }, { wch: 45 }, { wch: 12 }, { wch: 14 }, { wch: 14 }
             ];
+            if (incluirStock) ws['!cols'].push({ wch: 13 }, { wch: 9 }, { wch: 10 });
 
-            // Combinar celdas que ocupan toda la fila (título, marca, leyendas)
+            // Combinar celdas que ocupan toda la fila (título, proveedor, marca, leyendas)
             filas.forEach((f, r) => {
                 const ocupaTodaLaFila = f.estilos.length === 1 && f.vals.slice(1).every(v => v === '');
                 if (ocupaTodaLaFila && f.vals[0] !== '') {
@@ -486,13 +632,15 @@
             return wb;
         }
 
-        function generarDocumentoPdf() {
+        function generarDocumentoPdf(incluirStock) {
             const { jsPDF } = window.jspdf;
-            const doc = new jsPDF('p', 'pt', 'a4');
-            // Cambiamos a Marcas
+            // Con stock hay 3 columnas más: se usa la hoja apaisada para que entren
+            const doc = new jsPDF(incluirStock ? 'l' : 'p', 'pt', 'a4');
             const marca = document.getElementById('marcaInput').value || "Todas las Marcas";
             const sinFiltros = !hayFiltrosActivos();
             const datosExport = obtenerDatosExport();
+            const NCOLS = incluirStock ? 9 : 6;
+            const COL_STOCK = 6;
 
             const filas = [];
             let proveedorActual = null;
@@ -505,7 +653,7 @@
                         marcaActual = null;
                         filas.push([{
                             content: `PROVEEDOR: ${proveedorActual}`,
-                            colSpan: 6,
+                            colSpan: NCOLS,
                             styles: { halign: 'center', fontStyle: 'bold', fontSize: 9.5, fillColor: [51, 65, 85], textColor: [255, 255, 255] }
                         }]);
                     }
@@ -514,47 +662,73 @@
                         marcaActual = p['Marca'];
                         filas.push([{
                             content: marcaActual,
-                            colSpan: 6,
+                            colSpan: NCOLS,
                             styles: { halign: 'center', fontStyle: 'bolditalic', fontSize: 8.5, fillColor: [241, 245, 249], textColor: [220, 38, 38] }
                         }]);
                     }
                 }
-                filas.push([p['Artículo'], p['Cod.Barra'], p['Descripcion_Articulo'], p['Unidades'], formatearMoneda(p['Precio Neto Unidad']), formatearMoneda(p['P.Unitario Final'])]);
+                const fila = [p['Artículo'], p['Cod.Barra'], p['Descripcion_Articulo'], p['Unidades'], formatearMoneda(p['Precio Neto Unidad']), formatearMoneda(p['P.Unitario Final'])];
+                if (incluirStock) {
+                    const s = obtenerStock(p);
+                    const con = s.estado === 'con';
+                    fila.push(
+                        {
+                            content: con ? 'Con stock' : 'Sin stock',
+                            styles: {
+                                fontStyle: 'bold',
+                                fillColor: con ? [209, 250, 229] : [254, 226, 226],
+                                textColor: con ? [6, 95, 70] : [185, 28, 28]
+                            }
+                        },
+                        s.bultos,
+                        s.unidades
+                    );
+                }
+                filas.push(fila);
             });
+
+            const head = ['Cód. Art.', 'Cod. Barra', 'Descripción del Artículo', 'U. Bulto', 'P. Neto', 'P. Final'];
+            const columnStyles = {
+                0: { cellWidth: 45, halign: 'center' },
+                1: { cellWidth: 82, halign: 'center' },
+                2: { cellWidth: 'auto' },
+                3: { cellWidth: 38, halign: 'center' },
+                4: { cellWidth: 62, halign: 'right' },
+                5: { cellWidth: 62, halign: 'right' }
+            };
+            if (incluirStock) {
+                head.push('Stock', 'Bultos', 'Unid.');
+                columnStyles[COL_STOCK] = { cellWidth: 55, halign: 'center' };
+                columnStyles[COL_STOCK + 1] = { cellWidth: 40, halign: 'center' };
+                columnStyles[COL_STOCK + 2] = { cellWidth: 40, halign: 'center' };
+            }
 
             doc.autoTable({
                 startY: 130,
-                head: [['Cód. Art.', 'Cod. Barra', 'Descripción del Artículo', 'U. Bulto', 'P. Neto', 'P. Final']],
+                head: [head],
                 body: filas,
                 theme: 'striped',
                 headStyles: { fillColor: [30, 58, 138], fontSize: 7.5, halign: 'center' },
                 styles: { fontSize: 7.5, cellPadding: 3, overflow: 'linebreak' },
-                columnStyles: {
-                    0: { cellWidth: 45, halign: 'center' },
-                    1: { cellWidth: 82, halign: 'center' },
-                    2: { cellWidth: 'auto' },
-                    3: { cellWidth: 38, halign: 'center' },
-                    4: { cellWidth: 62, halign: 'right' },
-                    5: { cellWidth: 62, halign: 'right' }
-                },
-                // Añadimos margen bottom para dar espacio a las leyendas y que la tabla no se superponga
-                margin: { top: 130, left: 35, right: 35, bottom: 65 }, 
+                columnStyles: columnStyles,
+                // Margen inferior para dar espacio a las leyendas y que la tabla no se superponga
+                margin: { top: 130, left: 35, right: 35, bottom: 65 },
                 didDrawPage: function(data) {
+                    const pageHeight = doc.internal.pageSize.height || doc.internal.pageSize.getHeight();
+                    const pageWidth = doc.internal.pageSize.width || doc.internal.pageSize.getWidth();
+
                     // --- HEADER ---
                     try { doc.addImage(document.getElementById('logoBanner'), 'JPEG', 35, 20, 240, 72); } catch (e) {}
                     doc.setFontSize(10); doc.setFont(undefined, 'normal'); doc.setTextColor(71, 85, 105);
                     doc.text(`Marcas: ${marca}`, 330, 50);
                     const h = new Date(); doc.text(`Fecha: ${h.getDate()}/${h.getMonth()+1}/${h.getFullYear()}`, 330, 65);
                     doc.text(`Página ${data.pageNumber}`, 330, 80);
-                    doc.line(35, 105, 560, 105);
+                    doc.line(35, 105, pageWidth - 35, 105);
 
                     // --- FOOTER (Se repite en cada página) ---
-                    const pageHeight = doc.internal.pageSize.height || doc.internal.pageSize.getHeight();
-                    const pageWidth = doc.internal.pageSize.width || doc.internal.pageSize.getWidth();
-                    
                     doc.setFontSize(11);
                     doc.setFont(undefined, 'bold');
-                    doc.setTextColor(30, 58, 138); // Azul oscuro para que haga juego con el diseño
+                    doc.setTextColor(30, 58, 138);
                     doc.text("Consulta con tu vendedor por acciones comerciales.", pageWidth / 2, pageHeight - 40, { align: 'center' });
                     doc.text("Los precios están sujetos a cambios sin previo aviso.", pageWidth / 2, pageHeight - 25, { align: 'center' });
                 }
@@ -562,30 +736,34 @@
             return doc;
         }
 
-        document.getElementById('btnExportExcel').addEventListener('click', () => {
+        function nombreArchivoBase(incluirStock) {
+            const base = (document.getElementById('marcaInput').value || document.getElementById('proveedorInput').value || "Todas").replace(/[^a-z0-9]/gi, '_');
+            return `Precios_${base}${incluirStock ? '_con_stock' : ''}`;
+        }
+
+        document.getElementById('btnExportExcel').addEventListener('click', async () => {
             if (datosFiltrados.length === 0) return;
-            const wb = generarWorkbookExcel();
-            // El nombre del archivo ahora basa su nombre en el filtro (para que no diga vacío si solo filtras marca)
-            const nombreArchivo = (document.getElementById('marcaInput').value || document.getElementById('proveedorInput').value || "Todas").replace(/[^a-z0-9]/gi, '_');
-            XLSX.writeFile(wb, `Precios_${nombreArchivo}.xlsx`);
+            const incluirStock = await preguntarIncluirStock();
+            if (incluirStock === null) return;
+            XLSX.writeFile(generarWorkbookExcel(incluirStock), `${nombreArchivoBase(incluirStock)}.xlsx`);
         });
 
-        document.getElementById('btnExportPdf').addEventListener('click', () => {
+        document.getElementById('btnExportPdf').addEventListener('click', async () => {
             if (datosFiltrados.length === 0) return;
-            const nombreArchivo = (document.getElementById('marcaInput').value || document.getElementById('proveedorInput').value || "Todas").replace(/[^a-z0-9]/gi, '_');
-            generarDocumentoPdf().save(`Precios_${nombreArchivo}.pdf`);
+            const incluirStock = await preguntarIncluirStock();
+            if (incluirStock === null) return;
+            generarDocumentoPdf(incluirStock).save(`${nombreArchivoBase(incluirStock)}.pdf`);
         });
 
         document.getElementById('btnShareExcel').addEventListener('click', async () => {
             if (datosFiltrados.length === 0) return;
-            const nombreArchivo = (document.getElementById('marcaInput').value || document.getElementById('proveedorInput').value || "Todas").replace(/[^a-z0-9]/gi, '_');
-            const wb = generarWorkbookExcel();
+            const incluirStock = await preguntarIncluirStock();
+            if (incluirStock === null) return;
+
+            const nombre = `${nombreArchivoBase(incluirStock)}.xlsx`;
+            const wb = generarWorkbookExcel(incluirStock);
             const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-            const archivo = new File(
-                [wbout],
-                `Precios_${nombreArchivo}.xlsx`,
-                { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }
-            );
+            const archivo = new File([wbout], nombre, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 
             if (navigator.canShare && navigator.canShare({ files: [archivo] })) {
                 try {
@@ -593,20 +771,23 @@
                 } catch (e) {
                     if (e.name !== 'AbortError') {
                         alert('No se pudo compartir el archivo. Se descargará en su lugar.');
-                        XLSX.writeFile(wb, `Precios_${nombreArchivo}.xlsx`);
+                        XLSX.writeFile(wb, nombre);
                     }
                 }
             } else {
                 alert("Este dispositivo no admite compartir archivos directamente. Se descargará el Excel.");
-                XLSX.writeFile(wb, `Precios_${nombreArchivo}.xlsx`);
+                XLSX.writeFile(wb, nombre);
             }
         });
 
         document.getElementById('btnSharePdf').addEventListener('click', async () => {
             if (datosFiltrados.length === 0) return;
             if (!navigator.share) { alert("Compartir directo no compatible, usá descargar."); return; }
-            const nombreArchivo = (document.getElementById('marcaInput').value || document.getElementById('proveedorInput').value || "Todas").replace(/[^a-z0-9]/gi, '_');
-            const archivo = new File([generarDocumentoPdf().output('blob')], `Precios_${nombreArchivo}.pdf`, { type: 'application/pdf' });
+            const incluirStock = await preguntarIncluirStock();
+            if (incluirStock === null) return;
+
+            const nombre = `${nombreArchivoBase(incluirStock)}.pdf`;
+            const archivo = new File([generarDocumentoPdf(incluirStock).output('blob')], nombre, { type: 'application/pdf' });
             try { await navigator.share({ files: [archivo], title: 'Precios PDF', text: 'Catálogo de Precios PDF.' }); } catch (e) {}
         });
     </script>
