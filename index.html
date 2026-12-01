@@ -205,8 +205,7 @@
                 return `<span class="text-gray-400 text-xs">${stockEstado === 'cargando' ? '...' : '—'}</span>`;
             }
             if (s.estado === 'con') {
-                return `<span class="inline-block whitespace-nowrap bg-emerald-100 text-emerald-800 border border-emerald-300 font-semibold text-[11px] px-2 py-0.5 rounded-full">● Con stock</span>
-                        <div class="text-[10px] text-gray-500 mt-0.5 whitespace-nowrap">${s.bultos} bultos · ${s.unidades} u.</div>`;
+                return `<span class="inline-block whitespace-nowrap bg-emerald-100 text-emerald-800 border border-emerald-300 font-semibold text-[11px] px-2 py-0.5 rounded-full">● Con stock</span>`;
             }
             return `<span class="inline-block whitespace-nowrap bg-rose-100 text-rose-700 border border-rose-300 font-semibold text-[11px] px-2 py-0.5 rounded-full">● Sin stock</span>`;
         }
@@ -497,7 +496,7 @@
             const sinFiltros = !hayFiltrosActivos();
             const datosExport = obtenerDatosExport();
 
-            const COLS = incluirStock ? 9 : 6;
+            const COLS = incluirStock ? 7 : 6;
             const aoa = [];
             const merges = [];
 
@@ -538,7 +537,6 @@
             const estiloFinal = { font: { sz: 10, bold: true, color: { rgb: 'DC2626' } }, alignment: { horizontal: 'right' }, border: bordeFino, numFmt: '"$ "#,##0.00' };
             const estiloConStock = { font: { sz: 9, bold: true, color: { rgb: '065F46' } }, fill: { fgColor: { rgb: 'D1FAE5' } }, alignment: { horizontal: 'center' }, border: bordeFino };
             const estiloSinStock = { font: { sz: 9, bold: true, color: { rgb: 'B91C1C' } }, fill: { fgColor: { rgb: 'FEE2E2' } }, alignment: { horizontal: 'center' }, border: bordeFino };
-            const estiloCantStock = { font: { sz: 9 }, alignment: { horizontal: 'center' }, border: bordeFino };
 
             const filaFila = (vals, estilos) => ({ vals, estilos });
             const filas = [];
@@ -551,7 +549,7 @@
 
             // --- Encabezado de la tabla ---
             const encabezado = ['Codigo Sistema', 'Codigo de Barras', 'PRODUCTO', 'Unid x caja', 'NETO', 'FINAL'];
-            if (incluirStock) encabezado.push('STOCK', 'Bultos', 'Unidades');
+            if (incluirStock) encabezado.push('STOCK');
             filas.push(filaFila(encabezado, encabezado.map(() => estiloHeader)));
 
             // --- Filas de productos agrupadas por (proveedor y) marca ---
@@ -584,8 +582,8 @@
 
                 if (incluirStock) {
                     const s = obtenerStock(p);
-                    vals.push(s.estado === 'con' ? 'CON STOCK' : 'SIN STOCK', s.bultos, s.unidades);
-                    estilos.push(s.estado === 'con' ? estiloConStock : estiloSinStock, estiloCantStock, estiloCantStock);
+                    vals.push(s.estado === 'con' ? 'CON STOCK' : 'SIN STOCK');
+                    estilos.push(s.estado === 'con' ? estiloConStock : estiloSinStock);
                 }
 
                 filas.push(filaFila(vals, estilos));
@@ -605,7 +603,7 @@
             ws['!cols'] = [
                 { wch: 14 }, { wch: 16 }, { wch: 45 }, { wch: 12 }, { wch: 14 }, { wch: 14 }
             ];
-            if (incluirStock) ws['!cols'].push({ wch: 13 }, { wch: 9 }, { wch: 10 });
+            if (incluirStock) ws['!cols'].push({ wch: 13 });
 
             // Combinar celdas que ocupan toda la fila (título, proveedor, marca, leyendas)
             filas.forEach((f, r) => {
@@ -634,12 +632,11 @@
 
         function generarDocumentoPdf(incluirStock) {
             const { jsPDF } = window.jspdf;
-            // Con stock hay 3 columnas más: se usa la hoja apaisada para que entren
-            const doc = new jsPDF(incluirStock ? 'l' : 'p', 'pt', 'a4');
+            const doc = new jsPDF('p', 'pt', 'a4');
             const marca = document.getElementById('marcaInput').value || "Todas las Marcas";
             const sinFiltros = !hayFiltrosActivos();
             const datosExport = obtenerDatosExport();
-            const NCOLS = incluirStock ? 9 : 6;
+            const NCOLS = incluirStock ? 7 : 6;
             const COL_STOCK = 6;
 
             const filas = [];
@@ -679,9 +676,7 @@
                                 fillColor: con ? [209, 250, 229] : [254, 226, 226],
                                 textColor: con ? [6, 95, 70] : [185, 28, 28]
                             }
-                        },
-                        s.bultos,
-                        s.unidades
+                        }
                     );
                 }
                 filas.push(fila);
@@ -697,10 +692,9 @@
                 5: { cellWidth: 62, halign: 'right' }
             };
             if (incluirStock) {
-                head.push('Stock', 'Bultos', 'Unid.');
-                columnStyles[COL_STOCK] = { cellWidth: 55, halign: 'center' };
-                columnStyles[COL_STOCK + 1] = { cellWidth: 40, halign: 'center' };
-                columnStyles[COL_STOCK + 2] = { cellWidth: 40, halign: 'center' };
+                head.push('Stock');
+                columnStyles[1] = { cellWidth: 70, halign: 'center' };
+                columnStyles[COL_STOCK] = { cellWidth: 50, halign: 'center' };
             }
 
             doc.autoTable({
