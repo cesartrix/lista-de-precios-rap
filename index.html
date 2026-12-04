@@ -59,7 +59,10 @@
         </div>
 
         <div class="flex flex-wrap justify-between items-center gap-2 mb-2">
-            <div id="stockInfo" class="text-xs text-gray-500">Consultando stock...</div>
+            <div class="text-xs text-gray-500 flex flex-col sm:flex-row sm:gap-3">
+                <span id="preciosInfo">Consultando precios...</span>
+                <span id="stockInfo">Consultando stock...</span>
+            </div>
             <div class="md:hidden text-xs text-blue-600 font-medium animate-pulse">
                 👉 Deslizá la tabla para ver más
             </div>
@@ -116,9 +119,14 @@
         let stockMap = {};
         let stockEstado = 'cargando'; // 'cargando' | 'ok' | 'error'
 
+        // Precios de Chess (pestaña "Precios"): código -> { base, final }
+        const NOMBRE_HOJA_PRECIOS = "Precios";
+        let preciosMap = null;
+
         window.addEventListener('DOMContentLoaded', () => {
             cargarDatosDesdeGoogleSheets();
             cargarStock();
+            cargarPreciosApi();
         });
 
         function obtenerUrlApi(urlOriginal) {
@@ -131,9 +139,69 @@
             return urlOriginal;
         }
 
-        function obtenerUrlStock(urlOriginal) {
+        function obtenerUrlPestana(urlOriginal, nombrePestana) {
             const match = urlOriginal.match(/\/d\/([a-zA-Z0-9-_]+)/);
-            return `https://docs.google.com/spreadsheets/d/${match[1]}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(NOMBRE_HOJA_STOCK)}&_=${Date.now()}`;
+            return `https://docs.google.com/spreadsheets/d/${match[1]}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(nombrePestana)}&_=${Date.now()}`;
+        }
+        const obtenerUrlStock = (url) => obtenerUrlPestana(url, NOMBRE_HOJA_STOCK);
+
+        // Lee la pestaña "Precios" (lista de Chess). Si no existe, se usan los precios de la planilla.
+        function cargarPreciosApi() {
+            Papa.parse(obtenerUrlPestana(ENLACE_NORMAL_GOOGLE_SHEETS, NOMBRE_HOJA_PRECIOS), {
+                download: true,
+                header: false,
+                skipEmptyLines: true,
+                complete: function(results) {
+                    const filas = results.data || [];
+                    const cab = (filas[0] || []).map(c => safeString(c));
+                    const iArt = cab.findIndex(c => c.includes('artículo') || c.includes('articulo'));
+                    const iBase = cab.findIndex(c => c.includes('precio base'));
+                    const iFin = cab.findIndex(c => c.includes('p.unitario final'));
+                    const iAct = cab.findIndex(c => c.includes('actualizado'));
+
+                    if (iArt === -1 || iBase === -1 || iFin === -1) {
+                        preciosMap = {};
+                        document.getElementById('preciosInfo').textContent = 'Precios de la planilla';
+                        aplicarPreciosApi();
+                        return;
+                    }
+
+                    let actualizado = '';
+                    preciosMap = {};
+                    for (let i = 1; i < filas.length; i++) {
+                        const f = filas[i];
+                        if (iAct !== -1 && !actualizado && f[iAct]) actualizado = String(f[iAct]).trim();
+                        const id = normalizarCodigo(f[iArt]);
+                        if (!id) continue;
+                        preciosMap[id] = {
+                            base: parseFloat(f[iBase]) || 0,
+                            final: parseFloat(f[iFin]) || 0
+                        };
+                    }
+                    document.getElementById('preciosInfo').textContent =
+                        `Precios lista 1 ChessERP${actualizado ? ` · actualizados ${actualizado}` : ''}`;
+                    aplicarPreciosApi();
+                },
+                error: function() {
+                    preciosMap = {};
+                    document.getElementById('preciosInfo').textContent = 'Precios de la planilla';
+                    aplicarPreciosApi();
+                }
+            });
+        }
+
+        // Reemplaza los precios de la planilla por los de Chess cuando el artículo está en la lista.
+        // Los artículos que no están en la lista conservan el precio de la planilla.
+        function aplicarPreciosApi() {
+            if (preciosMap === null || datosCompletos.length === 0) return;
+            datosCompletos.forEach(item => {
+                const p = preciosMap[normalizarCodigo(item['Artículo'])];
+                const base = p && p.base > 0 ? p.base : item._precioBasePlanilla;
+                const fin = p && p.final > 0 ? p.final : item._precioFinalPlanilla;
+                item['Precio Neto Unidad'] = item['Unidades'] > 0 ? base / item['Unidades'] : 0;
+                item['P.Unitario Final'] = fin;
+            });
+            aplicarFiltros();
         }
 
         // "00123" y "123" se consideran el mismo código
@@ -332,6 +400,8 @@
                                 'Unidades': unidadesBulto,
                                 'Precio Neto Unidad': precioNetoUnidadVal,
                                 'P.Unitario Final': !isNaN(parseFloat(row[idxPrecioUnitario])) ? parseFloat(row[idxPrecioUnitario]) : 0,
+                                _precioBasePlanilla: precioBaseVal,
+                                _precioFinalPlanilla: !isNaN(parseFloat(row[idxPrecioUnitario])) ? parseFloat(row[idxPrecioUnitario]) : 0,
                                 'Atributo 1': row[idxProveedor] !== undefined && row[idxProveedor] !== null && row[idxProveedor] !== "" ? row[idxProveedor].toString().trim() : 'SIN PROVEEDOR',
                                 'Marca': marcaCelda
                             });
@@ -346,6 +416,7 @@
                             });
                             datosFiltrados = [...datosCompletos];
                             poblarProveedores(datosCompletos);
+                            aplicarPreciosApi();
                             document.getElementById('exportButtonsContainer').classList.remove('opacity-50', 'pointer-events-none');
                         } else {
                             document.getElementById('resultadosBody').innerHTML = `<tr><td colspan="7" class="py-8 text-center text-rose-600 font-medium">No se detectaron productos en tu planilla.</td></tr>`;
